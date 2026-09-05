@@ -503,6 +503,7 @@ mod tests {
     ///     process group; without isolation it resolves to the DAEMON's own group
     ///     and kills the daemon.
     ///   * CREATE_NO_WINDOW — no visible console window.
+    ///
     /// Dropping the first is a self-inflicted daemon kill on any git timeout;
     /// dropping the second is the 2026-09-06 flashing-window report.
     #[cfg(windows)]

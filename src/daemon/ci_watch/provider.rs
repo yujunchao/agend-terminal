@@ -19,7 +19,6 @@ use crate::git_helpers::NoWindowExt;
 /// would silently report `success` from the surviving subset even if
 /// the dropped run failed. 20 gives 4× headroom over the present
 /// agend-terminal push fan-out and stays well under GitHub's 100-cap.
-
 pub(crate) const POLL_RUNS_PAGE_SIZE: u32 = 20;
 
 /// AUDIT2-001 (security): decide whether a CI credential may be attached to a
