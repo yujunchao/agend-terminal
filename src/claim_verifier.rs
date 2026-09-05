@@ -4,6 +4,7 @@
 //! Unknown phrases pass through (no false-positive blocking).
 //! Hard reject on divergence from day 1.
 
+use crate::git_helpers::NoWindowExt;
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 
@@ -743,6 +744,7 @@ fn git_show_and_fmt(repo_dir: &Path, rev: &str, path: &str) -> Result<String, St
     // the NORMAL "path absent at this rev → treat as empty" case below, which
     // git_cmd would collapse into an Err. Kept raw with the explicit bypass env.
     let show = std::process::Command::new("git")
+        .no_window()
         .args(["show", &format!("{rev}:{path}")])
         .current_dir(repo_dir)
         .env("AGEND_GIT_BYPASS", "1")

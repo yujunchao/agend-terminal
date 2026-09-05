@@ -3,6 +3,34 @@
 use std::path::Path;
 use std::time::Duration;
 
+/// Windows `CREATE_NO_WINDOW` (0x0800_0000). Without it EVERY console
+/// subprocess the daemon spawns (git / gh) allocates a VISIBLE console window
+/// that flashes on the operator's desktop and steals focus. The daemon's
+/// steady-state sweeps (branch scan / pr_state / task_sweep / ci_watch) run
+/// several git ops per branch per pass, so this was 1-2 window flashes PER
+/// SECOND, continuously — reported by the operator 2026-09-06.
+///
+/// ⚠️ The flag ONLY suppresses the window. It does NOT detach the child and does
+/// NOT change stdio: the captured stdout/stderr pipes this module relies on are
+/// unaffected (a piped child needs no console of its own).
+#[cfg(windows)]
+pub(crate) const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+/// Windows `CREATE_NEW_PROCESS_GROUP` (0x0000_0200) — group isolation, MANDATORY
+/// for the timeout kill path: `kill_process_tree` resolves the group, so without
+/// isolation it would resolve to the DAEMON's own group and kill the daemon.
+#[cfg(windows)]
+pub(crate) const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+
+/// Creation flags EVERY daemon-spawned console child must carry on Windows:
+/// group isolation (so the timeout kill is safe) PLUS no visible console window
+/// (so the operator's desktop stays quiet). Single source of truth — new spawn
+/// sites go through this instead of hand-writing hex.
+#[cfg(windows)]
+pub(crate) fn no_window_flags() -> u32 {
+    CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW
+}
+
 /// #1897: bound for LOCAL git ops (branch / worktree add / rev-parse / status /
 /// remote get-url / log / diff / reset). These don't hit the network; a healthy
 /// one is sub-second and the only legitimate slowness is a contended
@@ -17,6 +45,38 @@ pub(crate) const LOCAL_GIT_TIMEOUT: Duration = Duration::from_secs(60);
 // proxy budget), leaving the 300s const with zero users — removed rather than
 // left as dead code. A future network-git op that genuinely needs minutes
 // should reintroduce a purpose-named bound at its own call site.
+
+/// Applied to EVERY daemon-spawned console child (`git` / `gh` / any other
+/// console binary) so it does not flash a window on the operator's desktop.
+///
+/// Why a trait rather than "remember to pass the flag": the daemon has a dozen
+/// production spawn sites for `git`/`gh` OUTSIDE [`spawn_group_bounded`], and the
+/// ones that matter most sit in per-tick sweeps that run several ops per branch
+/// per pass. Forgetting the flag at ONE new site is invisible in review — nothing
+/// fails, no test goes red — and immediately visible to the operator as a window
+/// flashing once or twice a second. The invariant test in this module's `tests`
+/// enforces it mechanically so the knowledge need not live in anyone's memory.
+///
+/// On non-Windows this is a NO-OP returning `self` unchanged: Unix has no
+/// console-window concept, and an identical call site on every platform is what
+/// lets the invariant test be a simple textual scan.
+pub(crate) trait NoWindowExt {
+    /// Suppress the console window this child would otherwise allocate.
+    fn no_window(&mut self) -> &mut Self;
+}
+
+impl NoWindowExt for std::process::Command {
+    #[cfg(windows)]
+    fn no_window(&mut self) -> &mut Self {
+        use std::os::windows::process::CommandExt;
+        self.creation_flags(no_window_flags())
+    }
+
+    #[cfg(not(windows))]
+    fn no_window(&mut self) -> &mut Self {
+        self
+    }
+}
 
 /// #781 Piece 6 — daemon-internal `git` subprocess wrapper that always
 /// sets `AGEND_GIT_BYPASS=1`. Centralizes the bypass-env contract so
@@ -172,8 +232,10 @@ pub(crate) fn spawn_group_bounded(
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
-        // CREATE_NEW_PROCESS_GROUP (0x00000200) — group isolation, not DETACHED.
-        cmd.creation_flags(0x0000_0200);
+        // CREATE_NEW_PROCESS_GROUP — group isolation, not DETACHED (the timeout
+        // kill path depends on it). CREATE_NO_WINDOW — no visible console window;
+        // without it every git/gh call flashes a window on the operator's desktop.
+        cmd.creation_flags(no_window_flags());
     }
     let mut child = cmd.spawn()?;
     let stdout_pipe = child.stdout.take();
@@ -419,6 +481,111 @@ pub(crate) fn test_default_branch_calls() -> usize {
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
+
+    /// Spawn sites deliberately left WITHOUT `.no_window()`, each with the reason
+    /// it is exempt. Keep this list tiny — every entry is a place the operator can
+    /// still get a window flash.
+    ///
+    /// `src/bin/agend-git.rs`: the `agend-git` SHIM binary, not the daemon. It is
+    /// invoked in the FOREGROUND by an agent's own `git`, inherits that caller's
+    /// console, and must keep git's stdio behaviour (pager, credential prompts)
+    /// intact. It allocates no window of its own, so the flag would buy nothing
+    /// and could change interactive git behaviour.
+    const NO_WINDOW_EXEMPT_FILES: &[&str] = &["src/bin/agend-git.rs"];
+
+    /// ★ Invariant (2026-09-06): every PRODUCTION `git`/`gh` spawn site either
+    /// carries `.no_window()` or goes through [`spawn_group_bounded`], which sets
+    /// the flag itself.
+    ///
+    /// Why this must be MECHANICAL and cannot be left to review: omitting the flag
+    /// breaks NOTHING any other check can see. It compiles, the tests pass, the
+    /// feature works, and on Linux CI the failure mode does not exist at all. The
+    /// only symptom is on the operator's Windows desktop — a console window
+    /// flashing and stealing focus once per spawn. The daemon's per-tick sweeps
+    /// run several git ops per branch per pass, which is how this reached 1-2
+    /// flashes PER SECOND, continuously, before it was reported.
+    ///
+    /// ⛔ Deleting this test does not simplify anything — it removes the only thing
+    /// standing between a new spawn site and that symptom coming back.
+    #[test]
+    fn every_prod_git_or_gh_spawn_site_suppresses_the_console_window() {
+        fn walk(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+            let Ok(rd) = std::fs::read_dir(dir) else {
+                return;
+            };
+            for e in rd.flatten() {
+                let p = e.path();
+                if p.is_dir() {
+                    walk(&p, out);
+                } else if p.extension().is_some_and(|x| x == "rs") {
+                    out.push(p);
+                }
+            }
+        }
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut files = Vec::new();
+        walk(&root, &mut files);
+        // A scan that found nothing would report zero violations and read as a
+        // PASS. Pin the population so a broken walk fails loudly instead.
+        assert!(
+            files.len() > 50,
+            "walk found only {} files - the scan itself is broken",
+            files.len()
+        );
+
+        let mut violations = Vec::new();
+        for f in &files {
+            let rel = f
+                .strip_prefix(env!("CARGO_MANIFEST_DIR"))
+                .unwrap_or(f)
+                .to_string_lossy()
+                .replace(std::path::MAIN_SEPARATOR, "/");
+            // Test files spawn git to BUILD fixtures; a flash during `cargo test`
+            // is noise, not an operator-facing defect, and they are not shipped.
+            if rel.contains("tests") || rel.contains("review_repro") {
+                continue;
+            }
+            if NO_WINDOW_EXEMPT_FILES.iter().any(|e| rel.ends_with(e)) {
+                continue;
+            }
+            let Ok(src) = std::fs::read_to_string(f) else {
+                continue;
+            };
+            let lines: Vec<&str> = src.lines().collect();
+            // Only the production half of the file: everything from the first
+            // `#[cfg(test)]` onward is test scaffolding.
+            let cut = lines
+                .iter()
+                .position(|l| l.contains("#[cfg(test)]"))
+                .unwrap_or(lines.len());
+            for (i, line) in lines.iter().take(cut).enumerate() {
+                if line.trim_start().starts_with("//") {
+                    continue;
+                }
+                if !(line.contains(r#"Command::new("git")"#)
+                    || line.contains(r#"Command::new("gh")"#))
+                {
+                    continue;
+                }
+                if line.contains(".no_window()") {
+                    continue;
+                }
+                // `let mut cmd = Command::new(..);` with `cmd.no_window()` or a
+                // hand-off to `spawn_group_bounded` on a following line. Joined
+                // with a space: this is a `contains` probe, not a parse.
+                let window = lines[i..(i + 25).min(cut)].join(" ");
+                if window.contains(".no_window()") || window.contains("spawn_group_bounded") {
+                    continue;
+                }
+                violations.push(format!("{}:{}", rel, i + 1));
+            }
+        }
+        assert!(
+            violations.is_empty(),
+            "these git/gh spawn sites would flash a console window on Windows; add .no_window() (see NoWindowExt) or route through spawn_group_bounded: {:?}",
+            violations
+        );
+    }
 
     /// A real, isolated git repo (one empty commit on `main`), built through the
     /// shim bypass so a fleet-agent test run isn't ChdirPass'd (#1463).

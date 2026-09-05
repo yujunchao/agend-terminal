@@ -20,6 +20,7 @@
 //! no sweep). `AGEND_WORKTREE_PRUNE_LIVE` is ignored — a boot-time check
 //! (`warn_if_prune_live_retired`) fails LOUD if an operator still has it set.
 
+use crate::git_helpers::NoWindowExt;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -213,6 +214,7 @@ fn is_remote_gone(repo_root: &Path, branch: &str) -> bool {
     // would auto-delete a live branch). `git_ok`'s error→false would INVERT this,
     // so do not "tidy" this into git_ok. (Already AGEND_GIT_BYPASS.)
     let exists = Command::new("git")
+        .no_window()
         .args(["rev-parse", "--verify", &remote_ref])
         .current_dir(repo_root)
         .env("AGEND_GIT_BYPASS", "1")
@@ -229,6 +231,7 @@ fn is_worktree_dirty(worktree_path: &Path) -> bool {
     // `git_ok`'s error→false would invert this (also: needs `!stdout.is_empty()`,
     // not exit-status). (Already AGEND_GIT_BYPASS.)
     Command::new("git")
+        .no_window()
         .args(["status", "--porcelain"])
         .current_dir(worktree_path)
         .env("AGEND_GIT_BYPASS", "1")

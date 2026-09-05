@@ -15,6 +15,7 @@
 //! lives in one place: agent-visible MCP responses, ci_watch's polling
 //! path, and the operator setup hint all draw from `SETUP_WARNING`.
 
+use crate::git_helpers::NoWindowExt;
 use std::process::Command;
 use std::sync::OnceLock;
 
@@ -187,12 +188,20 @@ impl GhRunner for DefaultGhRunner {
         //
         // 1. authed? `gh auth status` exits non-zero when gh is missing
         // OR when no auth is configured for any host.
-        let status = Command::new("gh").args(["auth", "status"]).output().ok()?;
+        let status = Command::new("gh")
+            .no_window()
+            .args(["auth", "status"])
+            .output()
+            .ok()?;
         if !status.status.success() {
             return None;
         }
         // 2. fetch token. Output is plain text (no JSON wrapping).
-        let token_out = Command::new("gh").args(["auth", "token"]).output().ok()?;
+        let token_out = Command::new("gh")
+            .no_window()
+            .args(["auth", "token"])
+            .output()
+            .ok()?;
         if !token_out.status.success() {
             return None;
         }

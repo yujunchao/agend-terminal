@@ -33,6 +33,7 @@
 //! for git sources, mtime for path sources) lets future tooling
 //! detect drift without re-shelling-out for every check.
 
+use crate::git_helpers::NoWindowExt;
 use anyhow::{anyhow, Context, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -200,6 +201,7 @@ pub fn add(home: &Path, source: &str) -> Result<Skill> {
                 // network clone. Deliberately NOT migrated in W1.2; the explicit
                 // Stdio::null below already keeps progress off the inherited TTY.
                 let status = std::process::Command::new("git")
+                    .no_window()
                     .args(["clone", "--depth=1", url.as_str()])
                     .arg(&tmp)
                     // #2071: discard git clone's progress output. Skills install
@@ -237,6 +239,7 @@ pub fn add(home: &Path, source: &str) -> Result<Skill> {
                 // git-raw-allowed: network clone (see the subdir-clone site
                 // above) — LOCAL_GIT_TIMEOUT would kill a large clone; not migrated.
                 let status = std::process::Command::new("git")
+                    .no_window()
                     .args(["clone", "--depth=1", url.as_str()])
                     .arg(&dest)
                     // #2071: discard git clone's progress (see the subdir-clone

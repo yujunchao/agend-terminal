@@ -2,6 +2,8 @@
 // Shared HTTP client for CI providers (Sprint 39 follow-up extraction)
 // ---------------------------------------------------------------------------
 
+use crate::git_helpers::NoWindowExt;
+
 /// Page size used by every provider's `poll_runs` query (GitHub
 /// `per_page`, GitLab `per_page`, Bitbucket `pagelen`). Caps how many of
 /// the most-recent runs on a branch we examine per poll.
@@ -17,6 +19,7 @@
 /// would silently report `success` from the surviving subset even if
 /// the dropped run failed. 20 gives 4× headroom over the present
 /// agend-terminal push fan-out and stays well under GitHub's 100-cap.
+
 pub(crate) const POLL_RUNS_PAGE_SIZE: u32 = 20;
 
 /// AUDIT2-001 (security): decide whether a CI credential may be attached to a
@@ -964,6 +967,7 @@ impl CiProvider for GitHubCiProvider {
         let repo = repo.to_string();
         let run = tokio::task::spawn_blocking(move || {
             std::process::Command::new("gh")
+                .no_window()
                 .args([
                     "run",
                     "view",

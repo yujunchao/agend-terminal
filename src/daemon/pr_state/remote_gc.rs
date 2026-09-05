@@ -20,6 +20,7 @@
 //! work is on `main` and the ref is reconstructible from the merge commit.
 
 use super::gh_poll::{GhPrMetadata, GhPrState};
+use crate::git_helpers::NoWindowExt;
 use std::collections::HashSet;
 use std::process::Command;
 use std::time::Duration;
@@ -138,6 +139,7 @@ pub(crate) fn gc_remote_orphans(repo: &str, prs: &[GhPrMetadata]) {
 /// `gh api repos/{repo}/branches --paginate` → ({existing names}, {protected names}).
 fn list_remote_branches(repo: &str) -> Option<(HashSet<String>, HashSet<String>)> {
     let out = Command::new("gh")
+        .no_window()
         .args([
             "api",
             "--paginate",
@@ -170,6 +172,7 @@ fn list_remote_branches(repo: &str) -> Option<(HashSet<String>, HashSet<String>)
 /// Resolve the repo's default branch via `gh`.
 fn default_branch(repo: &str) -> Option<String> {
     let out = Command::new("gh")
+        .no_window()
         .args([
             "repo",
             "view",
@@ -193,6 +196,7 @@ fn default_branch(repo: &str) -> Option<String> {
 /// false (no retry — the next tick re-evaluates).
 fn delete_remote_ref(repo: &str, branch: &str) -> bool {
     let out = Command::new("gh")
+        .no_window()
         .args([
             "api",
             "-X",
