@@ -493,6 +493,34 @@ mod tests {
     /// and could change interactive git behaviour.
     const NO_WINDOW_EXEMPT_FILES: &[&str] = &["src/bin/agend-git.rs"];
 
+    /// The spawn-site scan below cannot see INSIDE [`spawn_group_bounded`]: a site
+    /// that routes through it counts as covered, so silently dropping a bit from
+    /// the shared flags would leave that scan green while every `git_bypass*` call
+    /// went back to flashing a window. This pins both bits at the choke point.
+    ///
+    /// The two bits are NOT interchangeable and neither is redundant:
+    ///   * CREATE_NEW_PROCESS_GROUP — the timeout kill path resolves the child's
+    ///     process group; without isolation it resolves to the DAEMON's own group
+    ///     and kills the daemon.
+    ///   * CREATE_NO_WINDOW — no visible console window.
+    /// Dropping the first is a self-inflicted daemon kill on any git timeout;
+    /// dropping the second is the 2026-09-06 flashing-window report.
+    #[cfg(windows)]
+    #[test]
+    fn shared_creation_flags_keep_both_the_kill_bit_and_the_no_window_bit() {
+        let f = no_window_flags();
+        assert_eq!(
+            f & CREATE_NEW_PROCESS_GROUP,
+            CREATE_NEW_PROCESS_GROUP,
+            "lost CREATE_NEW_PROCESS_GROUP: a git timeout would now kill the daemon itself"
+        );
+        assert_eq!(
+            f & CREATE_NO_WINDOW,
+            CREATE_NO_WINDOW,
+            "lost CREATE_NO_WINDOW: every git/gh call flashes a console window again"
+        );
+    }
+
     /// ★ Invariant (2026-09-06): every PRODUCTION `git`/`gh` spawn site either
     /// carries `.no_window()` or goes through [`spawn_group_bounded`], which sets
     /// the flag itself.
@@ -571,9 +599,20 @@ mod tests {
                     continue;
                 }
                 // `let mut cmd = Command::new(..);` with `cmd.no_window()` or a
-                // hand-off to `spawn_group_bounded` on a following line. Joined
-                // with a space: this is a `contains` probe, not a parse.
-                let window = lines[i..(i + 25).min(cut)].join(" ");
+                // hand-off to `spawn_group_bounded` on a following line.
+                //
+                // ⚠️ The window MUST stop at the next `Command::new(` — 2026-09-06
+                // a mutation test caught the first version of this scan passing
+                // with a flag deliberately deleted, because the NEXT spawn site
+                // nine lines below still had one and a flat 25-line lookahead
+                // swept it in. A scan that cannot fail is worse than no scan: it
+                // tells the next reader something is guarded when nothing is.
+                let mut end = i + 1;
+                let hard_stop = (i + 25).min(cut);
+                while end < hard_stop && !lines[end].contains("Command::new(") {
+                    end += 1;
+                }
+                let window = lines[i..end].join(" ");
                 if window.contains(".no_window()") || window.contains("spawn_group_bounded") {
                     continue;
                 }
