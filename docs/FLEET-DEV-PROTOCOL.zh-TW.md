@@ -780,7 +780,13 @@ Impl/reviewer 必須在 worktree 中工作，絕不能使用 canonical working t
 
 `↳ 緣由 A-§12.7`
 
-## §13. `AGENTIC_GIT_BYPASS=1` 使用方式
+### 12.8 保持互動迴圈空著 —— 把阻塞工作外包
+正在服務即時 operator 或 peer 對話的 agent，**不可以**在自己的主 context 裡內聯執行長時間阻塞的作業。這涵蓋**所有**阻塞型長工作——編譯／build、大量分析、稽核、週期性／排程 prompt、大範圍檔案掃描——不只是排程 prompt。把工作 dispatch 給 subagent，讓主迴圈空著隨時可以回應。
+
+- **例外**：已經在執行被交辦任務的 subagent **不會**再往下 delegate——它把自己的任務執行到底。（這道守門防止 subagent 無限扇出。）
+- 這是**結構性強制**的：daemon 會把這條規則無條件注入每一個 managed agent 的 instructions（見 `build_instructions_body` 的 "Interactive responsiveness"），因此不依賴 agent 的自律。
+
+## §13. `AGEND_GIT_BYPASS=1` 使用方式
 
 **TL;DR：** agent 在 daemon-managed worktree 內使用一般 git，且絕不 bypass shim denial。Bypass 只保留給 daemon internal，以及經 operator 明確授權的 repair/bootstrapping exception。
 
