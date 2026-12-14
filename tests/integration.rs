@@ -28,12 +28,11 @@ const SHELL_BIN: &str = "cmd.exe";
 const SHELL_BIN: &str = "/bin/bash";
 
 fn binary() -> PathBuf {
-    // Use debug build
-    let mut path = std::env::current_exe().expect("current_exe");
-    path.pop(); // remove test binary name
-    path.pop(); // remove deps/
-    path.push("agend-terminal");
-    path
+    // Cargo resolves the daemon bin path at compile time. Deriving it from
+    // current_exe() (pop test binary + deps/) breaks under cargo's separated
+    // build-dir and llvm-cov target layouts (spawn -> NotFound). Same idiom as
+    // tests/common/harness.rs.
+    PathBuf::from(env!("CARGO_BIN_EXE_agend-terminal"))
 }
 
 struct TestDaemon {
