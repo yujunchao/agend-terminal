@@ -214,6 +214,46 @@ fn configure_claude(working_dir: &Path, instance_name: Option<&str>) -> Result<(
     Ok(())
 }
 
+/// Render an executable path for embedding in a hook `command` string that the
+/// backend runs through a POSIX shell (Claude Code runs hooks with `bash`, also
+/// on Windows). Pure string transform — no platform probing — so the Windows
+/// branch is unit-testable on any CI host; the platform decision lives in
+/// [`hook_command_exe`].
+///
+/// - `windows == true`: every `\` becomes `/`. Unquoted backslashes are escape
+///   characters to bash, so `C:\Users\x\agend-terminal.exe` would reach the
+///   shell as `C:Usersxagend-terminal.exe` (`command not found`,
+///   every state hook failing). Forward slashes are accepted by Windows itself.
+/// - A path containing whitespace is wrapped in double quotes so the shell
+///   keeps it as one word.
+///
+/// NOT for `mcpServers.command`: that field is exec'd directly (no shell) and
+/// must stay a native path.
+fn shell_safe_exe_path(raw: &str, windows: bool) -> String {
+    let s = if windows {
+        raw.replace('\\', "/")
+    } else {
+        raw.to_string()
+    };
+    if s.chars().any(char::is_whitespace) {
+        format!("\"{s}\"")
+    } else {
+        s
+    }
+}
+
+/// Shell-safe form of `path` for a hook `command` on the current platform.
+fn hook_command_exe(path: &Path) -> String {
+    shell_safe_exe_path(&path.display().to_string(), cfg!(windows))
+}
+
+/// The running binary, rendered for a shell-executed hook `command`.
+fn current_hook_exe() -> String {
+    std::env::current_exe()
+        .map(|p| hook_command_exe(&p))
+        .unwrap_or_else(|_| "agend-terminal".to_string())
+}
+
 /// #hook-state-poc: upsert observe-only lifecycle-hook reporters into the
 /// per-workspace Claude settings. Merge-preserving at three levels: other
 /// top-level keys, other hook EVENTS, and other (user/project) hook entries
@@ -241,9 +281,7 @@ fn upsert_state_hooks(path: &Path, instance_name: &str) -> Result<()> {
         "PreCompact",
         "SessionEnd",
     ];
-    let exe = std::env::current_exe()
-        .map(|p| p.display().to_string())
-        .unwrap_or_else(|_| "agend-terminal".to_string());
+    let exe = current_hook_exe();
     let marker = "hook-event --instance";
     let command = format!("{exe} hook-event --instance {instance_name}");
     let our_entry = json!({
@@ -468,9 +506,7 @@ fn upsert_agy_state_hooks(path: &Path, instance_name: &str) -> Result<()> {
     // (agy event name, claude-compatible event the shadow server maps). Only the
     // two hooks agy actually fires — see fn doc (t-…93090-0: no tool granularity).
     const EVENT_MAP: &[(&str, &str)] = &[("PreInvocation", "UserPromptSubmit"), ("Stop", "Stop")];
-    let exe = std::env::current_exe()
-        .map(|p| p.display().to_string())
-        .unwrap_or_else(|_| "agend-terminal".to_string());
+    let exe = current_hook_exe();
     let marker = "hook-event --instance";
     let our_name = "agend-shadow";
     // PRECISE ownership: an entry is ours ONLY if it carries our reserved `name`
@@ -1525,6 +1561,85 @@ mod hook_state_poc_tests {
         ));
         std::fs::create_dir_all(&p).unwrap();
         p
+    }
+
+    /// Windows hook exe: Claude Code runs hook commands through bash, which
+    /// eats unquoted backslashes. The Windows branch must emit forward slashes
+    /// only. Exercised via the pure fn so it runs on Linux CI too.
+    #[test]
+    fn shell_safe_exe_path_windows_uses_forward_slashes() {
+        let out = shell_safe_exe_path(r"C:\Users\x\.cargo\bin\agend-terminal.exe", true);
+        assert_eq!(out, "C:/Users/x/.cargo/bin/agend-terminal.exe");
+        assert!(!out.contains('\\'), "no backslash may survive: {out}");
+    }
+
+    #[test]
+    fn shell_safe_exe_path_quotes_paths_with_spaces() {
+        assert_eq!(
+            shell_safe_exe_path(r"C:\Program Files\agend\agend-terminal.exe", true),
+            "\"C:/Program Files/agend/agend-terminal.exe\""
+        );
+        assert_eq!(
+            shell_safe_exe_path("/opt/my tools/agend-terminal", false),
+            "\"/opt/my tools/agend-terminal\""
+        );
+    }
+
+    #[test]
+    fn shell_safe_exe_path_posix_passthrough() {
+        assert_eq!(
+            shell_safe_exe_path("/home/u/.cargo/bin/agend-terminal", false),
+            "/home/u/.cargo/bin/agend-terminal"
+        );
+    }
+
+    /// The platform wrapper never emits a backslash on the current host (on
+    /// Windows that is the bug fixed here; on unix there are none to begin with).
+    #[test]
+    fn hook_command_exe_has_no_backslash_on_this_platform() {
+        let exe = std::env::current_exe().unwrap();
+        assert!(!hook_command_exe(&exe).contains('\\'));
+        assert!(!current_hook_exe().contains('\\'));
+    }
+
+    /// Upgrade path: a settings file written by the old code carries the
+    /// backslash form. Upsert must REPLACE it (marker match is on the
+    /// subcommand, not the exe), leaving exactly one entry per event — the new
+    /// shell-safe one — never two.
+    #[test]
+    fn upsert_state_hooks_replaces_legacy_backslash_entry() {
+        let dir = tmp("legacy-bs");
+        let path = dir.join(".claude").join("settings.local.json");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let legacy = r"C:\Users\x\.cargo\bin\agend-terminal.exe hook-event --instance agent-x";
+        let legacy_entry = json!({"hooks": [{"type": "command", "command": legacy, "async": true, "timeout": 10}]});
+        std::fs::write(
+            &path,
+            serde_json::to_string(&json!({
+                "hooks": {"Stop": [legacy_entry.clone()], "PreToolUse": [legacy_entry]}
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        upsert_state_hooks(&path, "agent-x").unwrap();
+
+        let cfg: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        let expected = format!("{} hook-event --instance agent-x", current_hook_exe());
+        for (ev, groups) in cfg["hooks"].as_object().unwrap() {
+            let ours: Vec<_> = groups
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|g| g.to_string().contains("hook-event --instance"))
+                .collect();
+            assert_eq!(ours.len(), 1, "{ev}: exactly one of our entries");
+            let cmd = ours[0]["hooks"][0]["command"].as_str().unwrap();
+            assert_eq!(cmd, expected, "{ev}: new shell-safe command");
+            assert!(!cmd.contains('\\'), "{ev}: no backslash left: {cmd}");
+        }
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     /// #hook-state-poc: the hooks upsert is merge-preserving at all three
